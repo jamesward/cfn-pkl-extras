@@ -43,7 +43,7 @@ tasks.register("clean") {
 
 // Agent Skills, extracted with ./gradlew extractSkillsJars
 dependencies {
-    skill("com.jamesward:skills:0.0.31")
+    skill("com.jamesward:skills:0.0.33")
 }
 
 skillsjars {
