@@ -114,6 +114,28 @@ local proxyFunctionCode: String = proxyDomainResources["startproxycomDistributio
 local proxyPathFunctionCode: String = proxyDomainResources["filesproxycomDistributionFunction"].Properties["FunctionCode"]
 local proxyDistributionConfig = proxyDomainResources["startproxycomDistribution"].Properties["DistributionConfig"]
 
+local reverseProxyDomainResources = new patterns.Domains {
+  contact = testContact
+  domains {
+    ["home.com"] {
+      proxies {
+        new patterns.ReverseProxy {
+          sub = "home"
+          origin = "http://home.example.net:8080"
+        }
+        new patterns.ReverseProxy {
+          sub = "nas"
+          origin = "https://nas.example.net"
+          forwardHostHeader = false
+        }
+      }
+    }
+  }
+}.resources
+
+local reverseProxyConfig = reverseProxyDomainResources["homehomecomDistribution"].Properties["DistributionConfig"]
+local reverseProxyHttpsConfig = reverseProxyDomainResources["nashomecomDistribution"].Properties["DistributionConfig"]
+
 local longTxtValue = "a".repeat(255) + "b".repeat(100)
 
 local txtResourceRecords = route53.domainRecordToResourceRecords(new route53.DomainRecord {
@@ -218,5 +240,33 @@ facts {
 
   ["proxy rejects non-https targets"] {
     module.catchOrNull(() -> new patterns.BasicRedirect { to = "http://example.net/x"; proxy = true }.proxy) != null
+  }
+
+  ["reverse proxy forwards everything uncached to the origin"] {
+    reverseProxyDomainResources.containsKey("homecomHostedZone")
+    reverseProxyDomainResources.containsKey("homehomecomCertificate")
+    reverseProxyDomainResources.containsKey("homehomecomRecordSetCNAME")
+    !reverseProxyDomainResources.containsKey("homehomecomDistributionFunction")
+    reverseProxyDomainResources["homecomDomain"].Properties["NameServers"] == cloudformation.GetAtt("homecomHostedZone", "NameServers")
+    reverseProxyConfig.DefaultCacheBehavior.ViewerProtocolPolicy == "redirect-to-https"
+    reverseProxyConfig.DefaultCacheBehavior.CachePolicyId == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+    reverseProxyConfig.DefaultCacheBehavior.OriginRequestPolicyId == "216adef6-5c7f-47e4-b989-5492eafa07d3"
+    reverseProxyConfig.DefaultCacheBehavior.ForwardedValues == null
+    reverseProxyConfig.DefaultCacheBehavior.FunctionAssociations == null
+    reverseProxyConfig.DefaultCacheBehavior.AllowedMethods.toList().length == 7
+    reverseProxyConfig.Origins[0].DomainName == "home.example.net"
+    reverseProxyConfig.Origins[0].CustomOriginConfig.OriginProtocolPolicy == "http-only"
+    reverseProxyConfig.Origins[0].CustomOriginConfig.HTTPPort == 8080
+    reverseProxyConfig.Aliases.toList() == List("home.home.com")
+    reverseProxyHttpsConfig.Origins[0].CustomOriginConfig.OriginProtocolPolicy == "https-only"
+    reverseProxyHttpsConfig.Origins[0].CustomOriginConfig.HTTPSPort == 443
+    reverseProxyHttpsConfig.DefaultCacheBehavior.OriginRequestPolicyId == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+  }
+
+  ["reverse proxy rejects invalid origins"] {
+    module.catchOrNull(() -> new patterns.ReverseProxy { origin = "http://example.net:8080/path" }.origin) != null
+    module.catchOrNull(() -> new patterns.ReverseProxy { origin = "http://example.net:81" }.origin) != null
+    module.catchOrNull(() -> new patterns.ReverseProxy { origin = "ftp://example.net" }.origin) != null
+    module.catchOrNull(() -> new patterns.ReverseProxy { origin = "http://example.net:8080/" }.origin) == null
   }
 }

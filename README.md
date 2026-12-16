@@ -138,6 +138,21 @@ redirects {
 }
 ```
 
+### Reverse Proxies
+
+`proxies` puts a host name in front of another server, for example a home server behind dynamic DNS. CloudFront forwards every request (any method, path, query string, header and cookie) to `origin` without caching and returns the origin's response unchanged. HTTP requests to the proxy are redirected to HTTPS; nothing else is redirected. `origin` is a scheme, host and optional port (80, 443 or 1024-65535). The scheme sets how CloudFront connects to the origin, and an `https` origin needs a publicly trusted certificate. The viewer's Host header is forwarded by default; set `forwardHostHeader = false` when an `https` origin's certificate only covers its own host name.
+
+```pkl
+["example.com"] {
+  proxies {
+    new patterns.ReverseProxy {
+      sub = "home"
+      origin = "http://myhome.example.net:8080"
+    }
+  }
+}
+```
+
 ## Lower-Level Abstractions
 
 ### Custom Resources

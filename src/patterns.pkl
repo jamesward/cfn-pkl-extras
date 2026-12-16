@@ -71,6 +71,43 @@ class BasicRedirect {
       else Pair(m.groups[1]!!.value, m.groups[2]?.value ?? "/")
 }
 
+/// A transparent reverse proxy. CloudFront forwards every request (any method,
+/// path, query string, header and cookie) to `origin`, uncaches it, and returns
+/// the origin's response as-is. Viewer HTTP requests get CloudFront's
+/// redirect to HTTPS; nothing else is redirected.
+class ReverseProxy {
+  /// Optional subdomain label. Null means the apex domain.
+  sub: String?
+  aliases: Listing<route53.ValidDomainName>
+  /// Scheme, host and optional port of the origin, for example
+  /// `http://home.example.net:8080`. The scheme is the protocol CloudFront uses
+  /// to reach the origin. CloudFront only accepts ports 80, 443 and
+  /// 1024-65535. An `https` origin must present a publicly trusted certificate.
+  origin: Uri(parseProxyOrigin(this) != null)
+  /// Forward the viewer's Host header (the proxy host name) to the origin, so
+  /// apps that build absolute URLs from Host link back to the proxy. For an
+  /// `https` origin, CloudFront then requires the origin certificate to match
+  /// the proxy host name; set this to false when it only matches the origin's
+  /// own host.
+  forwardHostHeader: Boolean = true
+
+  /// `origin` split into scheme, host and port.
+  fixed originParts: Pair<String, Pair<String, Int>> = parseProxyOrigin(origin)!!
+}
+
+/// Splits a `ReverseProxy` origin into scheme, host and port. Null when it is
+/// not a plain `http(s)://host[:port][/]` URL or CloudFront does not allow the
+/// port.
+const function parseProxyOrigin(origin: String): Pair<String, Pair<String, Int>>? =
+  let (m = Regex(#"(https?)://([^/?#:]+)(?::(\d{1,5}))?/?"#).matchEntire(origin))
+    if (m == null) null
+    else
+      let (scheme = m.groups[1]!!.value)
+      let (port = m.groups[3]?.value?.toInt() ?? (if (scheme == "https") 443 else 80))
+        if (port == 80 || port == 443 || (port >= 1024 && port <= 65535))
+          Pair(scheme, Pair(m.groups[2]!!.value, port))
+        else null
+
 
 // todo: can't have ghpages and redirect
 class DomainDetails {
@@ -87,6 +124,9 @@ class DomainDetails {
     }
     ...redirects
   }
+  /// Transparent reverse proxies. Each gets its own certificate, distribution
+  /// and DNS records in the domain's hosted zone.
+  proxies: Listing<ReverseProxy>
   ghpages: String?
   staticSite: StaticSite?
   records: Listing<route53.DomainRecord>
@@ -108,7 +148,7 @@ class DomainDetails {
   /// (mirrors the branch logic in `Domains.apexDomainToResources`). Takes the
   /// apex key because a staticSite's `customDomain` is inferred from the domain.
   function createsHostedZone(apexDomain: route53.ApexDomainName): Boolean =
-    !allRedirects.isEmpty || ghpages != null || !records.isEmpty
+    !allRedirects.isEmpty || !proxies.isEmpty || ghpages != null || !records.isEmpty
       || (staticSite != null && (staticSite!!) { domainName { name = apexDomain } }.customDomain)
 }
 
@@ -122,6 +162,9 @@ class ExternalDomainDetails {
     }
     ...redirects
   }
+  /// Transparent reverse proxies. Each gets its own certificate, distribution
+  /// and DNS records in the domain's hosted zone.
+  proxies: Listing<ReverseProxy>
   staticSite: StaticSite?
   records: Listing<route53.DomainRecord>
 
@@ -130,7 +173,7 @@ class ExternalDomainDetails {
   /// Takes the apex key because a staticSite's `customDomain` is inferred from
   /// the domain, and the staticSite's `domainName` is injected from the key.
   function createsHostedZone(apexDomain: route53.ApexDomainName): Boolean =
-    !allRedirects.isEmpty || !records.isEmpty
+    !allRedirects.isEmpty || !proxies.isEmpty || !records.isEmpty
       || (staticSite != null && (staticSite!!) { domainName { name = apexDomain } }.customDomain)
 }
 
@@ -147,7 +190,7 @@ class Domains {
         contact = _contact
         transferAuthCode = domainDetails.authCode
         // todo: the way we set the nameservers is brittle
-        nameServers = if (domainDetails.nameServers.isEmpty && (!domainDetails.allRedirects.isEmpty || domainDetails.ghpages != null || domainDetails.staticSite != null || !domainDetails.records.isEmpty))
+        nameServers = if (domainDetails.nameServers.isEmpty && (!domainDetails.allRedirects.isEmpty || !domainDetails.proxies.isEmpty || domainDetails.ghpages != null || domainDetails.staticSite != null || !domainDetails.records.isEmpty))
             cloudformation.GetAtt("\(domainName.apexResourceName)HostedZone", "NameServers")
           else
             domainDetails.nameServers
@@ -178,12 +221,13 @@ class Domains {
             createHostedZone = false
           }.resources
         }
+        ...proxyResources(apexDomain, domainDetails.proxies, domainDetails.validationMethod ?? (if (domainDetails.authCode != null) "EMAIL" else "DNS"), false)
         // Additional records (MX, TXT, subdomains, ...) live in the same zone.
         when (!domainDetails.records.isEmpty) {
           ...route53.domainRecords(apexDomain, domainDetails.records)
         }
       }
-    else if (!domainDetails.allRedirects.isEmpty)
+    else if (!domainDetails.allRedirects.isEmpty || !domainDetails.proxies.isEmpty)
       new {
         ...apexDomainToDomain(apexDomain, domainDetails).resources
         for (_index, _redirect in domainDetails.allRedirects) {
@@ -196,6 +240,7 @@ class Domains {
             createHostedZone = _index == 0
           }.resources
         }
+        ...proxyResources(apexDomain, domainDetails.proxies, domainDetails.validationMethod ?? (if (domainDetails.authCode != null) "EMAIL" else "DNS"), domainDetails.allRedirects.isEmpty)
         when (!domainDetails.records.isEmpty) {
           ...route53.domainRecords(apexDomain, domainDetails.records)
         }
@@ -319,6 +364,42 @@ const function redirectDistributionRecordSets(
     }
 
 typealias ValidationMethod = "DNS" | "EMAIL"
+
+/// ACM certificate for a redirect or proxy distribution, covering `domainName`
+/// and its `aliases`.
+const function distributionCertificate(
+  domainName: route53.DomainName,
+  aliases: Listing<route53.ValidDomainName>,
+  validationMethod: ValidationMethod
+): certificate.Certificate =
+  new {
+    DomainName = domainName.name
+    ValidationMethod = validationMethod
+    // Adds the validation record to the hosted zone.
+    DomainValidationOptions {
+      new {
+        DomainName = domainName.name
+        when (validationMethod == "DNS") {
+          HostedZoneId = cloudformation.Ref("\(domainName.apexResourceName)HostedZone")
+        }
+        when (validationMethod == "EMAIL") {
+          ValidationDomain = domainName.apex
+        }
+      }
+      for (alias in aliases) {
+        new {
+          DomainName = alias
+          when (validationMethod == "DNS") {
+            HostedZoneId = cloudformation.Ref("\(domainName.apexResourceName)HostedZone")
+          }
+          when (validationMethod == "EMAIL") {
+            ValidationDomain = domainName.apex
+          }
+        }
+      }
+    }
+    SubjectAlternativeNames = aliases
+  }
 
 class WebSiteRedirect {
 
@@ -474,34 +555,7 @@ class WebSiteRedirect {
       )
     }
 
-    ["\(resourceName)Certificate"] = new certificate.Certificate {
-      DomainName = domainName.name
-      ValidationMethod = validationMethod
-      // Adds the validation record to the hosted zone.
-      DomainValidationOptions {
-        new {
-          DomainName = domainName.name
-          when (validationMethod == "DNS") {
-            HostedZoneId = cloudformation.Ref("\(domainName.apexResourceName)HostedZone")
-          }
-          when (validationMethod == "EMAIL") {
-            ValidationDomain = domainName.apex
-          }
-        }
-        for (alias in redirect.aliases) {
-          new {
-            DomainName = alias
-            when (validationMethod == "DNS") {
-              HostedZoneId = cloudformation.Ref("\(domainName.apexResourceName)HostedZone")
-            }
-            when (validationMethod == "EMAIL") {
-              ValidationDomain = domainName.apex
-            }
-          }
-        }
-      }
-      SubjectAlternativeNames = redirect.aliases
-    }
+    ["\(resourceName)Certificate"] = distributionCertificate(domainName, redirect.aliases, validationMethod)
 
     ["\(resourceName)DistributionFunction"] = new cloudfrontFunction.Function {
       Name = "\(resourceName)Redirect"
@@ -570,6 +624,106 @@ class WebSiteRedirect {
       }
     }
   }
+}
+
+
+/// Resources for an apex's reverse proxies. When `firstCreatesHostedZone`, the
+/// first proxy creates the apex hosted zone (no redirect or site did).
+const function proxyResources(
+  apexDomain: route53.ApexDomainName,
+  proxies: Listing<ReverseProxy>,
+  _validationMethod: ValidationMethod,
+  firstCreatesHostedZone: Boolean
+): Mapping<ResourceName, cloudformation.Resource> =
+  new {
+    for (_index, _proxy in proxies) {
+      ...new ReverseProxyDistribution {
+        domainName {
+          name = _proxy.sub.ifNonNull((sub) -> "\(sub).\(apexDomain)") ?? apexDomain
+        }
+        proxy = _proxy
+        validationMethod = _validationMethod
+        createHostedZone = firstCreatesHostedZone && _index == 0
+      }.resources
+    }
+  }
+
+/// CloudFront distribution for a `ReverseProxy`. Uses AWS managed policies:
+/// CachingDisabled, and AllViewer (or AllViewerExceptHostHeader) to forward
+/// every header, cookie and query string to the origin.
+class ReverseProxyDistribution {
+  domainName: route53.DomainName
+  proxy: ReverseProxy
+  validationMethod: ValidationMethod
+  createHostedZone: Boolean = true
+
+  fixed resourceName: ResourceName = domainName.resourceName
+  fixed dnsRecordType: "ALIAS" | "CNAME" =
+    if (domainName.name == domainName.apex) "ALIAS" else "CNAME"
+
+  // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html
+  fixed cachingDisabledPolicyId = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+  // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html
+  fixed originRequestPolicyId =
+    if (proxy.forwardHostHeader) "216adef6-5c7f-47e4-b989-5492eafa07d3" // AllViewer
+    else "b689b0a8-53d0-40ab-baf2-68738e2966ac" // AllViewerExceptHostHeader
+
+  fixed resources: Mapping<ResourceName, cloudformation.Resource> =
+    let (scheme = proxy.originParts.first)
+    let (host = proxy.originParts.second.first)
+    let (port = proxy.originParts.second.second)
+    new {
+      when (createHostedZone) {
+        ...route53.hostedZone(domainName)
+      }
+
+      ...redirectDistributionRecordSets(domainName, resourceName, dnsRecordType)
+
+      for (alias in proxy.aliases) {
+        ...redirectDistributionRecordSets(new route53.DomainName { name = alias }, resourceName, dnsRecordType)
+      }
+
+      ["\(resourceName)Certificate"] = distributionCertificate(domainName, proxy.aliases, validationMethod)
+
+      ["\(resourceName)Distribution"] = new distribution.Distribution {
+        DistributionConfig {
+          Enabled = true
+          DefaultCacheBehavior {
+            ViewerProtocolPolicy = "redirect-to-https"
+            TargetOriginId = "proxy-origin"
+            CachePolicyId = cachingDisabledPolicyId
+            OriginRequestPolicyId = originRequestPolicyId
+            AllowedMethods { "HEAD"; "DELETE"; "POST"; "GET"; "OPTIONS"; "PUT"; "PATCH" }
+            CachedMethods { "HEAD"; "GET" }
+          }
+          Origins {
+            new {
+              Id = "proxy-origin"
+              DomainName = host
+              CustomOriginConfig {
+                OriginProtocolPolicy = "\(scheme)-only"
+                when (scheme == "http") {
+                  HTTPPort = port
+                }
+                when (scheme == "https") {
+                  HTTPSPort = port
+                }
+              }
+            }
+          }
+          HttpVersion = "http2"
+          Aliases {
+            domainName.name
+            ...proxy.aliases
+          }
+          ViewerCertificate {
+            AcmCertificateArn = cloudformation.Ref("\(resourceName)Certificate")
+            SslSupportMethod = "sni-only"
+            MinimumProtocolVersion = "TLSv1.2_2021"
+          }
+        }
+      }
+    }
 }
 
 
@@ -997,13 +1151,14 @@ class ExternalDomains {
             createHostedZone = false
           }.resources
         }
+        ...proxyResources(apexDomain, externalDomainDetails.proxies, "DNS", false)
         // Extra records only make sense alongside a custom-domain site (which
         // creates the hosted zone they attach to).
         when (!externalDomainDetails.records.isEmpty) {
           ...route53.domainRecords(apexDomain, externalDomainDetails.records)
         }
       }
-    else if (!externalDomainDetails.allRedirects.isEmpty)
+    else if (!externalDomainDetails.allRedirects.isEmpty || !externalDomainDetails.proxies.isEmpty)
       new {
         for (_index, _redirect in externalDomainDetails.allRedirects) {
           ...new WebSiteRedirect {
@@ -1015,6 +1170,7 @@ class ExternalDomains {
             createHostedZone = _index == 0
           }.resources
         }
+        ...proxyResources(apexDomain, externalDomainDetails.proxies, "DNS", externalDomainDetails.allRedirects.isEmpty)
         when (!externalDomainDetails.records.isEmpty) {
           ...route53.domainRecords(apexDomain, externalDomainDetails.records)
         }
