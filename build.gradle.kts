@@ -1,5 +1,5 @@
 plugins {
-    id("com.skillsjars.gradle-plugin") version "0.2.0"
+    id("com.skillsjars.gradle-plugin") version "0.2.1"
     id("org.pkl-lang") version "0.33.2"
 }
 
@@ -43,7 +43,7 @@ tasks.register("clean") {
 
 // Agent Skills, extracted with ./gradlew extractSkillsJars
 dependencies {
-    skill("com.jamesward:skills:0.0.33")
+    skill("com.jamesward:skills:0.0.35")
 }
 
 skillsjars {
