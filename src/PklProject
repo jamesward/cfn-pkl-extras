@@ -15,7 +15,7 @@ package {
   license = "Apache-2.0"
   description = "CloudFormation Pkl Extras"
   // `pkl project package` (`./gradlew makePackages`, in CI) runs these first.
-  apiTests { "gitsync_test.pkl"; "patterns_test.pkl"; "route53_test.pkl"; "template_test.pkl" }
+  apiTests { "gitsync_test.pkl"; "patterns_test.pkl"; "route53_test.pkl"; "storage_test.pkl"; "template_test.pkl"; "templatePermissions_test.pkl" }
 }
 
 dependencies {

@@ -1,0 +1,31 @@
+/// S3 buckets that hold what an application stores, for its own IAM user or role.
+module `cfn-pkl-extras`.storage
+
+import "@cfn/cloudformation.pkl"
+import "@cfn/aws/s3/bucket.pkl" as s3bucket
+
+/// A bucket that only its account reaches: public access blocked, ACLs off (bucket owner enforced), encrypted with S3's keys (SSE-S3),
+/// and kept when its stack is deleted or a change replaces it, because what's in it is the point. Amend it for the rest (CORS,
+/// lifecycle).
+privateBucket: Mixin<s3bucket.Bucket> = new {
+  DeletionPolicy = "Retain"
+  UpdateReplacePolicy = "Retain"
+  PublicAccessBlockConfiguration {
+    BlockPublicAcls = true
+    BlockPublicPolicy = true
+    IgnorePublicAcls = true
+    RestrictPublicBuckets = true
+  }
+  OwnershipControls {
+    Rules {
+      new { ObjectOwnership = "BucketOwnerEnforced" }
+    }
+  }
+  BucketEncryption {
+    ServerSideEncryptionConfiguration {
+      new {
+        ServerSideEncryptionByDefault { SSEAlgorithm = "AES256" }
+      }
+    }
+  }
+}

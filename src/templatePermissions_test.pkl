@@ -1,0 +1,58 @@
+amends "pkl:test"
+
+import "@cfn/cloudformation.pkl"
+import "templatePermissions.pkl"
+import "template.pkl"
+import "patterns.pkl"
+
+local boundary = cloudformation.Ref("Boundary")
+local deploy = templatePermissions.deploy("example", boundary).toList()
+local bounds = templatePermissions.roleBoundary("example").toList()
+local function actions(st): List<String> = if (st.Action is String) List(st.Action) else st.Action.toList()
+local deployActions = deploy.flatMap((s) -> actions(s))
+
+/// A template with every kind of resource that template.pkl makes for a site with a custom domain.
+local site = (template) {
+  contact {
+    firstName = "A"; lastName = "B"; type = "PERSON"; addressLine1 = "1"; city = "C"; state = "CO"; countryCode = "US"
+    zipCode = "80000"; phoneNumber = "+1.3035551212"; email = "a@example.com"
+  }
+  registeredDomains = new Mapping<String, patterns.DomainDetails> {
+    ["example.com"] { staticSite { githubRepo = "jamesward/example" } }
+  }
+  roleBoundaryPolicy = "example-boundary"
+}.cloudFormation.Resources.toMap().values.map((r) -> r.Type).toSet()
+
+local covered = new Mapping {
+  ["AWS::CertificateManager::Certificate"] = "acm:"
+  ["AWS::CloudFront::Distribution"] = "cloudfront:CreateDistribution"
+  ["AWS::CloudFront::Function"] = "cloudfront:CreateFunction"
+  ["AWS::CloudFront::OriginAccessControl"] = "cloudfront:CreateOriginAccessControl"
+  ["AWS::CodeBuild::Project"] = "codebuild:CreateProject"
+  ["AWS::IAM::Role"] = "iam:CreateRole"
+  ["AWS::Lambda::Function"] = "lambda:CreateFunction"
+  ["AWS::Route53::HostedZone"] = "route53:CreateHostedZone"
+  ["AWS::Route53::RecordSet"] = "route53:ChangeResourceRecordSets"
+  ["AWS::S3::Bucket"] = "s3:CreateBucket"
+  ["AWS::S3::BucketPolicy"] = "s3:PutBucket*"
+  ["AWS::CloudFormation::CustomResource"] = "lambda:InvokeFunction"
+}
+
+facts {
+  ["every kind of resource the template makes is in the deploy permissions"] {
+    site.every((t) -> covered.containsKey(t) && deployActions.any((a) -> a.startsWith(covered[t])))
+  }
+  ["roles are made only with the boundary"] {
+    deploy.filter((s) -> s.Sid == "RolesWithTheBoundary").single.Condition["StringEquals"]["iam:PermissionsBoundary"] == boundary
+  }
+  ["functions, roles and buckets are the stack's own"] {
+    deploy.filter((s) -> s.Sid == "Functions").single.Resource
+      == cloudformation.Sub("arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:example-*")
+    deploy.filter((s) -> s.Sid == "Buckets").single.Resource == cloudformation.Sub("arn:${AWS::Partition}:s3:::example-*")
+  }
+  ["the roles it makes can't delete a domain or give it away"] {
+    let (domains = actions(bounds.filter((s) -> s.Sid == "Domains").single))
+      domains.contains("route53domains:RegisterDomain") && !domains.contains("route53domains:DeleteDomain")
+        && !domains.any((a) -> a.endsWith("*"))
+  }
+}

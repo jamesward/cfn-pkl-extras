@@ -51,8 +51,9 @@ function sync(stack: String, file: String, role: String, trigger: "ANY_CHANGE"|"
     PublishDeploymentStatus = "ENABLED"
   } |> kept
 
-/// The role that the console makes for Git sync, `service-role/<name>`. It only makes and runs change sets: the stack's own role does
+/// The role that the console makes for Git sync, `service-role/<name>`, to import one. It only makes and runs change sets: the stack's own role does
 /// the work.
+@Deprecated { message = "Use syncRole, which trusts only its connection. consoleRole only describes a role the console made, to import it."; replaceWith = "syncRole(name, stack, connection)" }
 function consoleRole(name: String): iamrole.Role = new iamrole.Role {
   RoleName = name
   Path = "/service-role/"
@@ -71,6 +72,7 @@ function consoleRole(name: String): iamrole.Role = new iamrole.Role {
 } |> kept
 
 /// The policy that the console makes for that role, `service-role/<name>-policy`, on stack `stack` only.
+@Deprecated { message = "Use syncRole, whose policy is inline. consolePolicy only describes a policy the console made, to import it." }
 function consolePolicy(name: String, stack: String, role: String): iammanagedpolicy.ManagedPolicy = new iammanagedpolicy.ManagedPolicy {
   ManagedPolicyName = "\(name)-policy"
   Path = "/service-role/"
@@ -275,4 +277,113 @@ function boundedUsers(users: Mapping, boundary: Mapping): Listing<Dynamic> = new
     Action { "iam:GetPolicy"; "iam:GetPolicyVersion"; "iam:ListEntitiesForPolicy" }
     Resource = boundary
   }
+}
+
+/// The ARN of the customer-managed policy `name`, in the stack's account.
+function policyArn(name: String): Mapping = cloudformation.Sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/\(name)")
+
+/// The role that CloudFormation deploys stack `stack` as: its service role, set when it's created (`--role-arn`), which Git sync goes on
+/// using. Give it only `statements`, what the handlers of the kinds of resource in the stack's template call.
+function deployRole(name: String, stack: String, statements: Listing<Dynamic>): iamrole.Role = new iamrole.Role {
+  RoleName = name
+  Description = "CloudFormation deploys the \(stack) stack as this role"
+  AssumeRolePolicyDocument {
+    Version = "2012-10-17"
+    Statement {
+      new {
+        Effect = "Allow"
+        Principal { Service = "cloudformation.amazonaws.com" }
+        Action = "sts:AssumeRole"
+        Condition {
+          ["StringEquals"] { ["aws:SourceAccount"] = cloudformation.Ref("AWS::AccountId") }
+        }
+      }
+    }
+  }
+  Policies {
+    new {
+      PolicyName = "deploy"
+      PolicyDocument {
+        Version = "2012-10-17"
+        Statement = statements
+      }
+    }
+  }
+} |> kept
+
+/// A permissions boundary, `name`: the most that any role or user it's put on can do, whatever its own policies say.
+function boundary(name: String, description: String, statements: Listing<Dynamic>): iammanagedpolicy.ManagedPolicy =
+  new iammanagedpolicy.ManagedPolicy {
+    ManagedPolicyName = name
+    Description = description
+    PolicyDocument {
+      Version = "2012-10-17"
+      Statement = statements
+    }
+  } |> kept
+
+/// What CloudFormation's AWS::S3::Bucket handler calls to make, change and read the buckets `buckets` (an ARN pattern), with their
+/// policies. Not deleting one, or anything in it: keep buckets with `DeletionPolicy = "Retain"`. Whoever can change the template can
+/// change a bucket's policy and public access block, so the buckets should be the template's own.
+function bucketStatement(buckets: Mapping): Dynamic = new {
+  Sid = "Buckets"
+  Effect = "Allow"
+  Action {
+    "s3:CreateBucket"
+    "s3:ListBucket"
+    "s3:GetBucket*"
+    "s3:PutBucket*"
+    "s3:DeleteBucketPolicy"
+    "s3:DeleteBucketWebsite"
+    "s3:GetEncryptionConfiguration"
+    "s3:PutEncryptionConfiguration"
+    "s3:GetLifecycleConfiguration"
+    "s3:PutLifecycleConfiguration"
+    "s3:GetAccelerateConfiguration"
+    "s3:GetAnalyticsConfiguration"
+    "s3:GetIntelligentTieringConfiguration"
+    "s3:GetInventoryConfiguration"
+    "s3:GetMetricsConfiguration"
+    "s3:GetReplicationConfiguration"
+    "s3:ListTagsForResource"
+    "s3:TagResource"
+    "s3:UntagResource"
+  }
+  Resource = buckets
+}
+
+/// What CloudFormation's AWS::Lambda::Function handler calls for the functions `functions` (an ARN pattern), and invoking them, which
+/// it does as the stack's role for a custom resource. Their roles have to be passed too (`boundedRoles`).
+function functionStatement(functions: Mapping): Dynamic = new {
+  Sid = "Functions"
+  Effect = "Allow"
+  Action {
+    "lambda:CreateFunction"
+    "lambda:GetFunction"
+    "lambda:GetFunctionCodeSigningConfig"
+    "lambda:GetFunctionRecursionConfig"
+    "lambda:GetRuntimeManagementConfig"
+    "lambda:UpdateFunctionCode"
+    "lambda:UpdateFunctionConfiguration"
+    "lambda:PutFunctionRecursionConfig"
+    "lambda:PutRuntimeManagementConfig"
+    "lambda:DeleteFunction"
+    "lambda:TagResource"
+    "lambda:UntagResource"
+    "lambda:InvokeFunction"
+  }
+  Resource = functions
+}
+
+/// What a CodeBuild project or function needs to use the CodeConnections connections `connections` (an ARN pattern; connection ARNs
+/// carry either service's prefix, so give both).
+function connectionStatement(sid: String, actions: List<String>, connections: Listing): Dynamic = new {
+  Sid = sid
+  Effect = "Allow"
+  Action {
+    for (svc in List("codeconnections", "codestar-connections")) {
+      for (a in actions) { "\(svc):\(a)" }
+    }
+  }
+  Resource = connections
 }

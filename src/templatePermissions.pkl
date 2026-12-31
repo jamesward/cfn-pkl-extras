@@ -1,0 +1,164 @@
+/// The permissions of a stack made with `template.pkl` (domains, DNS, redirects, static sites and their custom resources), for whatever
+/// deploys it (`gitsync.deployRole`), and the boundary of the roles it makes (`roleBoundaryPolicy`). They follow what `template.pkl`
+/// and `customResources.pkl` make, so they change with them: a new kind of resource there needs its actions here.
+///
+/// CloudFormation names a stack's resources after the stack, so `stack` scopes the Lambda functions, IAM roles and S3 buckets. Route
+/// 53, ACM and CloudFront IDs are random, and are on `*`.
+module `cfn-pkl-extras`.templatePermissions
+
+import "@cfn/cloudformation.pkl"
+import "customResources.pkl"
+import "gitsync.pkl"
+
+local function sub(s: String): Mapping = cloudformation.Sub(s)
+
+/// What the stack's own role needs, for stack `stack`, whose roles have the boundary `boundary` (its ARN).
+function deploy(stack: String, boundary: Mapping): Listing<Dynamic> = new {
+  new {
+    Sid = "Certificates"
+    Effect = "Allow"
+    Action {
+      "acm:RequestCertificate"
+      "acm:DescribeCertificate"
+      "acm:DeleteCertificate"
+      "acm:UpdateCertificateOptions"
+      "acm:AddTagsToCertificate"
+      "acm:RemoveTagsFromCertificate"
+      "acm:ListTagsForCertificate"
+    }
+    Resource = "*"
+  }
+  new {
+    Sid = "Distributions"
+    Effect = "Allow"
+    Action {
+      "cloudfront:CreateDistribution"
+      "cloudfront:GetDistribution"
+      "cloudfront:GetDistributionConfig"
+      "cloudfront:UpdateDistribution"
+      "cloudfront:UpdateDistributionWithStagingConfig"
+      "cloudfront:DeleteDistribution"
+      "cloudfront:CreateFunction"
+      "cloudfront:DescribeFunction"
+      "cloudfront:GetFunction"
+      "cloudfront:UpdateFunction"
+      "cloudfront:PublishFunction"
+      "cloudfront:DeleteFunction"
+      "cloudfront:CreateOriginAccessControl"
+      "cloudfront:GetOriginAccessControl"
+      "cloudfront:UpdateOriginAccessControl"
+      "cloudfront:DeleteOriginAccessControl"
+      "cloudfront:TagResource"
+      "cloudfront:UntagResource"
+      "cloudfront:ListTagsForResource"
+    }
+    Resource = "*"
+  }
+  new {
+    Sid = "Zones"
+    Effect = "Allow"
+    Action {
+      "route53:CreateHostedZone"
+      "route53:GetHostedZone"
+      "route53:ListHostedZones"
+      "route53:UpdateHostedZoneComment"
+      "route53:UpdateHostedZoneFeatures"
+      "route53:DeleteHostedZone"
+      "route53:ListQueryLoggingConfigs"
+      "route53:ChangeResourceRecordSets"
+      "route53:ListResourceRecordSets"
+      "route53:GetChange"
+      "route53:ChangeTagsForResource"
+      "route53:ListTagsForResource"
+    }
+    Resource = "*"
+  }
+  gitsync.bucketStatement(sub("arn:${AWS::Partition}:s3:::\(stack)-*"))
+  new {
+    // A site's bucket goes with it when the site is removed from the template; its files are built again from its repository.
+    Sid = "RemoveSites"
+    Effect = "Allow"
+    Action = "s3:DeleteBucket"
+    Resource = sub("arn:${AWS::Partition}:s3:::\(stack)-*")
+  }
+  new {
+    Sid = "BuildProjects"
+    Effect = "Allow"
+    Action {
+      "codebuild:CreateProject"
+      "codebuild:BatchGetProjects"
+      "codebuild:UpdateProject"
+      "codebuild:UpdateProjectVisibility"
+      "codebuild:DeleteProject"
+      "codebuild:CreateWebhook"
+      "codebuild:UpdateWebhook"
+      "codebuild:DeleteWebhook"
+    }
+    Resource = sub("arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/*")
+  }
+  // A build project's source is a GitHub repository, through a connection.
+  gitsync.connectionStatement("Connections", List("GetConnection", "GetConnectionToken", "UseConnection", "PassConnection"), new Listing { "*" })
+  gitsync.functionStatement(sub("arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:\(stack)-*"))
+  new {
+    // The custom resources' code, cfn-extras-resource's published artifact.
+    Sid = "FunctionCode"
+    Effect = "Allow"
+    Action { "s3:GetObject"; "s3:GetObjectVersion" }
+    Resource = sub("arn:${AWS::Partition}:s3:::\(customResources.artifactBucket)/*")
+  }
+  ...gitsync.boundedRoles(
+    sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:role/\(stack)-*"),
+    boundary,
+    new Listing { "lambda.amazonaws.com"; "codebuild.amazonaws.com" }
+  )
+}
+
+/// The boundary of the roles stack `stack` makes: the union of what its functions and build projects call. Registering and
+/// transferring domains in is in it, for the Domain function; deleting them or transferring them out isn't.
+function roleBoundary(stack: String): Listing<Dynamic> = new {
+  new {
+    Sid = "Logs"
+    Effect = "Allow"
+    Action { "logs:CreateLogGroup"; "logs:CreateLogStream"; "logs:PutLogEvents" }
+    Resource = "*"
+  }
+  new {
+    Sid = "Domains"
+    Effect = "Allow"
+    Action {
+      for (a in route53DomainActions) { a }
+    }
+    Resource = "*"
+  }
+  new {
+    // The HostedZoneManager function empties a zone before CloudFormation deletes it.
+    Sid = "Zones"
+    Effect = "Allow"
+    Action { "route53:GetHostedZone"; "route53:ListResourceRecordSets"; "route53:ChangeResourceRecordSets"; "route53:DeleteHostedZone" }
+    Resource = sub("arn:${AWS::Partition}:route53:::hostedzone/*")
+  }
+  new {
+    Sid = "Sites"
+    Effect = "Allow"
+    Action { "s3:PutObject"; "s3:GetObject"; "s3:DeleteObject"; "s3:ListBucket" }
+    Resource { sub("arn:${AWS::Partition}:s3:::\(stack)-*"); sub("arn:${AWS::Partition}:s3:::\(stack)-*/*") }
+  }
+  new {
+    Sid = "Invalidations"
+    Effect = "Allow"
+    Action = "cloudfront:CreateInvalidation"
+    Resource = sub("arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/*")
+  }
+  new {
+    Sid = "Builds"
+    Effect = "Allow"
+    Action { "codebuild:StartBuild"; "codebuild:BatchGetBuilds" }
+    Resource = sub("arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/*")
+  }
+  gitsync.connectionStatement(
+    "Connections", List("GetConnection", "GetConnectionToken", "UseConnection", "GetSyncConfiguration", "GetRepositoryLink"), new Listing { "*" }
+  )
+}
+
+/// What the Domain function calls (`route53.domainActions`), and the rest of what the template's functions call on domains.
+local route53DomainActions: List<String> = import("route53.pkl").domainActions.toList()

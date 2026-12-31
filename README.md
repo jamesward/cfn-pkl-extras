@@ -179,6 +179,20 @@ amends "@cfn-pkl-extras/template.pkl"
 roleBoundaryPolicy = "domains-boundary"
 ```
 
+### Private Buckets
+
+`storage.privateBucket` is a bucket only its account reaches: public access blocked, ACLs off, SSE-S3, and kept when its stack goes.
+
+```pkl
+import "@cfn-pkl-extras/storage.pkl"
+
+Resources {
+  ["Recordings"] = (new s3bucket.Bucket {
+    LifecycleConfiguration { /* ... */ }
+  }) |> storage.privateBucket
+}
+```
+
 ## Lower-Level Abstractions
 
 ### Custom Resources
@@ -324,6 +338,13 @@ Resources {
     }
   } |> gitsync.kept
 }
+```
+
+`gitsync.deployRole`, `gitsync.boundary`, `gitsync.bucketStatement`, `gitsync.functionStatement` and `gitsync.connectionStatement` are the other shapes such a stack needs. For a stack made with `template.pkl`, `templatePermissions.deploy(stack, boundary)` is its role's statements and `templatePermissions.roleBoundary(stack)` its roles' boundary:
+
+```pkl
+["DomainsBoundary"] = gitsync.boundary("domains-boundary", "The most that a role of the domains stack can do", templatePermissions.roleBoundary("domains"))
+["DomainsDeployRole"] = gitsync.deployRole("domains-deploy", "domains", templatePermissions.deploy("domains", cloudformation.Ref("DomainsBoundary")))
 ```
 
 `gitsync.boundedUsers` does the same for IAM users the stack makes, without their access keys. The stack's role is set when the stack is created (`--role-arn`), or later with `update-stack --use-previous-template --role-arn`; Git sync keeps using it.
