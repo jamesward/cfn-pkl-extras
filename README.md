@@ -326,4 +326,4 @@ Resources {
 }
 ```
 
-The stack's role is set when the stack is created (`--role-arn`); Git sync keeps using it.
+`gitsync.boundedUsers` does the same for IAM users the stack makes, without their access keys. The stack's role is set when the stack is created (`--role-arn`), or later with `update-stack --use-previous-template --role-arn`; Git sync keeps using it.
