@@ -229,3 +229,50 @@ function boundedRoles(roles: Mapping, boundary: Mapping, services: Listing<Strin
     }
   }
 }
+
+/// What a stack's role needs to make, change and delete the IAM users `users` (an ARN pattern), each only with the permissions
+/// boundary `boundary` (its ARN), as `boundedRoles` does for roles. Their access keys aren't in it: make those outside the stack, so
+/// that a secret never goes through a template or its outputs.
+function boundedUsers(users: Mapping, boundary: Mapping): Listing<Dynamic> = new {
+  new {
+    // The rest of what CloudFormation's AWS::IAM::User handler calls; none of these can give a user more than it has.
+    Sid = "ReadUsers"
+    Effect = "Allow"
+    Action {
+      "iam:GetUser"
+      "iam:GetLoginProfile"
+      "iam:GetUserPolicy"
+      "iam:ListUserPolicies"
+      "iam:ListAttachedUserPolicies"
+      "iam:ListGroupsForUser"
+      "iam:ListUserTags"
+      "iam:TagUser"
+      "iam:UntagUser"
+      "iam:UpdateUser"
+      "iam:DeleteUser"
+    }
+    Resource = users
+  }
+  new {
+    Sid = "UsersWithTheBoundary"
+    Effect = "Allow"
+    Action {
+      "iam:CreateUser"
+      "iam:PutUserPermissionsBoundary"
+      "iam:PutUserPolicy"
+      "iam:DeleteUserPolicy"
+      "iam:AttachUserPolicy"
+      "iam:DetachUserPolicy"
+    }
+    Resource = users
+    Condition {
+      ["StringEquals"] { ["iam:PermissionsBoundary"] = boundary }
+    }
+  }
+  new {
+    Sid = "ReadTheUsersBoundary"
+    Effect = "Allow"
+    Action { "iam:GetPolicy"; "iam:GetPolicyVersion"; "iam:ListEntitiesForPolicy" }
+    Resource = boundary
+  }
+}

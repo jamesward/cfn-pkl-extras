@@ -7,6 +7,9 @@ local roles = cloudformation.Sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:r
 local boundary = cloudformation.Ref("Boundary")
 local statements = gitsync.boundedRoles(roles, boundary, new Listing { "lambda.amazonaws.com" }).toList()
 local changing = statements.filter((s) -> s.Sid == "RolesWithTheBoundary").single
+local users = cloudformation.Sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:user/example-*")
+local userStatements = gitsync.boundedUsers(users, boundary).toList()
+local function actions(st): List<String> = if (st.Action is String) List(st.Action) else st.Action.toList()
 
 facts {
   ["logical ids and connection parameters"] {
@@ -32,6 +35,13 @@ facts {
   }
   ["the boundary can be read, and only it"] {
     statements.filter((s) -> s.Sid == "ReadTheBoundary").single.Resource == boundary
+  }
+  ["a user is made and its policies changed only with the boundary, and no access key is made"] {
+    let (changingUsers = userStatements.filter((s) -> s.Sid == "UsersWithTheBoundary").single)
+      changingUsers.Condition["StringEquals"]["iam:PermissionsBoundary"] == boundary
+        && actions(changingUsers).contains("iam:CreateUser") && actions(changingUsers).contains("iam:PutUserPolicy")
+    !userStatements.any((s) -> actions(s).contains("iam:CreateAccessKey"))
+    !userStatements.any((s) -> actions(s).contains("iam:DeleteUserPermissionsBoundary"))
   }
   ["nothing takes a boundary off"] {
     !statements.any((s) -> (if (s.Action is String) List(s.Action) else s.Action.toList()).contains("iam:DeleteRolePermissionsBoundary"))
