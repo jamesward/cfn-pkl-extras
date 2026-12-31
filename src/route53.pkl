@@ -57,9 +57,32 @@ const domainCustomResource = new customResources.CustomResource {
   // Registration is asynchronous; the handler polls the operation to SUCCESSFUL
   // before setting nameservers, so it needs a long timeout.
   timeout = 600.s
-  managedPolicyArns {
-    "arn:aws:iam::aws:policy/AmazonRoute53DomainsFullAccess"
+  // What cfn_extras.domain calls, in place of AmazonRoute53DomainsFullAccess, which can also delete domains and transfer them
+  // to another account. Route 53 makes a hosted zone when it registers a domain, as the caller. None of these has
+  // resource-level permissions.
+  allow {
+    new customResources.Allow {
+      actions = domainActions
+      resource { "*" }
+    }
   }
+}
+
+/// What the Domain custom resource's function may do: what `cfn_extras.domain` calls.
+const domainActions: Listing<String> = new {
+  "route53domains:ListDomains"
+  "route53domains:ListOperations"
+  "route53domains:GetDomainDetail"
+  "route53domains:GetOperationDetail"
+  "route53domains:CheckDomainAvailability"
+  "route53domains:CheckDomainTransferability"
+  "route53domains:RegisterDomain"
+  "route53domains:TransferDomain"
+  "route53domains:UpdateDomainNameservers"
+  "route53domains:UpdateDomainContact"
+  "route53domains:EnableDomainAutoRenew"
+  "route53domains:DisableDomainAutoRenew"
+  "route53:CreateHostedZone"
 }
 
 // Resolves the CodeConnections ARN that CloudFormation Git sync uses to deploy
@@ -139,9 +162,7 @@ hostedZoneCustomResource = new customResources.CustomResource {
   resourceName = "HostedZoneManager"
   handler = "cfn_extras.hosted_zone.handler"
   timeout = 60.s
-  managedPolicyArns {
-    "arn:aws:iam::aws:policy/AmazonRoute53DomainsFullAccess"
-  }
+  // cfn_extras.hosted_zone only empties and deletes zones; `route53domains:UpdateDomainNameservers` is all it may do to a domain.
   allow {
     new customResources.Allow {
       actions {

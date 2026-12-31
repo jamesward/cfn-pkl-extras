@@ -1,0 +1,224 @@
+/// What deploys a stack with CloudFormation Git sync, for a stack that holds it apart from the stacks it deploys (a "bootstrap" stack,
+/// deployed by hand): the repository link, the sync configuration, the role that AWS's console makes for Git sync with its policy, and
+/// the statements for a stack's own role that let it make IAM roles only with a permissions boundary. Kept apart, a push to a project
+/// can do only what its role allows, and can't widen it.
+///
+/// Each resource here is kept when the stack that holds it goes or replaces it, because it's what deploys a project, and because a
+/// resource that was set up by hand has to be kept to be imported.
+module `cfn-pkl-extras`.gitsync
+
+import "@cfn/cloudformation.pkl"
+import "@cfn/aws/iam/role.pkl" as iamrole
+import "@cfn/aws/iam/managedpolicy.pkl" as iammanagedpolicy
+import "@cfn/aws/codestarconnections/syncconfiguration.pkl" as syncconfiguration
+
+kept: Mixin<cloudformation.Resource> = new {
+  DeletionPolicy = "Retain"
+  UpdateReplacePolicy = "Retain"
+}
+
+/// The logical id that a stack's resources start with: `cfn-extras-resource` is `CfnExtrasResource`.
+function idOf(stack: String): String = stack.split("-").map((p) -> p.capitalize()).join("")
+
+/// The parameter that names the CodeConnections connection to the GitHub account `owner`.
+function connectionOf(owner: String): String = "\(owner.replaceAll("-", "").capitalize())Connection"
+
+/// The ARN of stack `stack`, with the id that CloudFormation gives it.
+function stackArn(stack: String): Mapping =
+  cloudformation.Sub("arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/\(stack)/*")
+
+/// A plain resource: cloudformation-pkl 0.1.7's `OwnerId` takes `[a-za-z0-9_\.-]+`, which refuses `MindviewLLC`.
+function link(owner: String, repo: String): cloudformation.Resource = new cloudformation.Resource {
+  Type = "AWS::CodeStarConnections::RepositoryLink"
+  Properties = new Mapping {
+    ["ConnectionArn"] = cloudformation.Ref(connectionOf(owner))
+    ["OwnerId"] = owner
+    ["RepositoryName"] = repo
+  }
+} |> kept
+
+/// Deploys `stack` from `file` on `main`, as the role `role` (a logical id here), and reports how that went to GitHub. Whether it
+/// comments on pull requests isn't something CloudFormation can set: it stays as it was set up.
+function sync(stack: String, file: String, role: String, trigger: "ANY_CHANGE"|"FILE_CHANGE"): syncconfiguration.SyncConfiguration =
+  new syncconfiguration.SyncConfiguration {
+    RepositoryLinkId = cloudformation.GetAtt("\(idOf(stack))Link", "RepositoryLinkId")
+    Branch = "main"
+    ConfigFile = file
+    ResourceName = stack
+    SyncType = "CFN_STACK_SYNC"
+    RoleArn = cloudformation.GetAtt(role, "Arn")
+    TriggerResourceUpdateOn = trigger
+    PublishDeploymentStatus = "ENABLED"
+  } |> kept
+
+/// The role that the console makes for Git sync, `service-role/<name>`. It only makes and runs change sets: the stack's own role does
+/// the work.
+function consoleRole(name: String): iamrole.Role = new iamrole.Role {
+  RoleName = name
+  Path = "/service-role/"
+  Description = "CloudFormation Git sync role"
+  AssumeRolePolicyDocument {
+    Version = "2012-10-17"
+    Statement {
+      new {
+        Sid = "CfnGitSyncTrustPolicy"
+        Effect = "Allow"
+        Principal { Service = "cloudformation.sync.codeconnections.amazonaws.com" }
+        Action = "sts:AssumeRole"
+      }
+    }
+  }
+} |> kept
+
+/// The policy that the console makes for that role, `service-role/<name>-policy`, on stack `stack` only.
+function consolePolicy(name: String, stack: String, role: String): iammanagedpolicy.ManagedPolicy = new iammanagedpolicy.ManagedPolicy {
+  ManagedPolicyName = "\(name)-policy"
+  Path = "/service-role/"
+  Description = "CloudFormation Git sync policy"
+  Roles { cloudformation.Ref(role) }
+  PolicyDocument {
+    Version = "2012-10-17"
+    Statement {
+      new {
+        Sid = "SyncToCloudFormation"
+        Effect = "Allow"
+        Action {
+          "cloudformation:CreateChangeSet"
+          "cloudformation:DeleteChangeSet"
+          "cloudformation:DescribeChangeSet"
+          "cloudformation:DescribeStackEvents"
+          "cloudformation:DescribeStacks"
+          "cloudformation:ExecuteChangeSet"
+          "cloudformation:GetTemplate"
+          "cloudformation:ListChangeSets"
+          "cloudformation:ListStacks"
+          "cloudformation:ValidateTemplate"
+        }
+        Resource {
+          cloudformation.Sub("arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/\(stack)")
+          stackArn(stack)
+        }
+      }
+      new {
+        Sid = "PolicyForManagedRules"
+        Effect = "Allow"
+        Action { "events:PutRule"; "events:PutTargets" }
+        Resource = "*"
+        Condition {
+          ["StringEquals"] { ["events:ManagedBy"] { "cloudformation.sync.codeconnections.amazonaws.com" } }
+        }
+      }
+      new {
+        Sid = "PolicyForDescribingRule"
+        Effect = "Allow"
+        Action = "events:DescribeRule"
+        Resource = "*"
+      }
+    }
+  }
+} |> kept
+
+/// A role for Git sync to make and run the change sets of stack `stack` as, from the connection `connection` (its ARN) only: what AWS's
+/// Git sync prerequisites give it, on that stack. The stack's own role does the work. For a stack that's set up here; one that the
+/// console made has `consoleRole` and `consolePolicy`.
+function syncRole(name: String, stack: String, connection: Mapping): iamrole.Role = new iamrole.Role {
+  RoleName = name
+  Description = "Git sync makes and runs the change sets of the \(stack) stack as this role"
+  AssumeRolePolicyDocument {
+    Version = "2012-10-17"
+    Statement {
+      new {
+        Effect = "Allow"
+        Principal { Service = "cloudformation.sync.codeconnections.amazonaws.com" }
+        Action = "sts:AssumeRole"
+        Condition {
+          ["StringEquals"] { ["aws:SourceAccount"] = cloudformation.Ref("AWS::AccountId") }
+          ["ArnLike"] { ["aws:SourceArn"] = connection }
+        }
+      }
+    }
+  }
+  Policies {
+    new {
+      PolicyName = "sync"
+      PolicyDocument {
+        Version = "2012-10-17"
+        Statement {
+          new {
+            Sid = "SyncTheStack"
+            Effect = "Allow"
+            Action {
+              "cloudformation:CreateChangeSet"
+              "cloudformation:DeleteChangeSet"
+              "cloudformation:DescribeChangeSet"
+              "cloudformation:DescribeStackEvents"
+              "cloudformation:DescribeStacks"
+              "cloudformation:ExecuteChangeSet"
+              "cloudformation:GetTemplate"
+              "cloudformation:ListChangeSets"
+            }
+            Resource = stackArn(stack)
+          }
+          new {
+            Sid = "SyncAnywhere"
+            Effect = "Allow"
+            Action { "cloudformation:ListStacks"; "cloudformation:ValidateTemplate"; "events:DescribeRule" }
+            Resource = "*"
+          }
+          new {
+            Sid = "SyncRules"
+            Effect = "Allow"
+            Action { "events:PutRule"; "events:PutTargets" }
+            Resource = "*"
+            Condition {
+              ["StringEquals"] { ["events:ManagedBy"] = "cloudformation.sync.codeconnections.amazonaws.com" }
+            }
+          }
+        }
+      }
+    }
+  }
+} |> kept
+
+/// What a stack's role needs to make, change and delete the IAM roles `roles` (an ARN pattern), each only with the permissions
+/// boundary `boundary` (its ARN), and to pass them to `services` (such as `lambda.amazonaws.com`). A role without that boundary can
+/// only be read, and given the boundary. Nothing here takes a boundary off, because a role whose boundary goes keeps its policies.
+/// That also means a stack update that fails after setting a role's first boundary can't roll back by itself: continue the rollback
+/// with that role skipped.
+function boundedRoles(roles: Mapping, boundary: Mapping, services: Listing<String>): Listing<Dynamic> = new {
+  new {
+    Sid = "ReadRoles"
+    Effect = "Allow"
+    Action { "iam:GetRole"; "iam:GetRolePolicy"; "iam:ListRolePolicies"; "iam:ListAttachedRolePolicies"; "iam:TagRole"; "iam:UntagRole" }
+    Resource = roles
+  }
+  new {
+    Sid = "RolesWithTheBoundary"
+    Effect = "Allow"
+    Action {
+      "iam:CreateRole"
+      "iam:PutRolePermissionsBoundary"
+      "iam:PutRolePolicy"
+      "iam:DeleteRolePolicy"
+      "iam:AttachRolePolicy"
+      "iam:DetachRolePolicy"
+      "iam:UpdateAssumeRolePolicy"
+      "iam:UpdateRole"
+      "iam:UpdateRoleDescription"
+      "iam:DeleteRole"
+    }
+    Resource = roles
+    Condition {
+      ["StringEquals"] { ["iam:PermissionsBoundary"] = boundary }
+    }
+  }
+  new {
+    Sid = "PassRoles"
+    Effect = "Allow"
+    Action = "iam:PassRole"
+    Resource = roles
+    Condition {
+      ["StringEquals"] { ["iam:PassedToService"] = services }
+    }
+  }
+}

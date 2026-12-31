@@ -1,0 +1,35 @@
+amends "pkl:test"
+
+import "template.pkl"
+import "patterns.pkl"
+
+local site = new Mapping<String, patterns.ExternalDomainDetails> {
+  ["example.com"] {
+    staticSite { githubRepo = "jamesward/example" }
+  }
+}
+
+local bounded = (template) {
+  externalDomains = site
+  roleBoundaryPolicy = "example-boundary"
+}.cloudFormation.Resources.toMap()
+
+local unbounded = (template) {
+  externalDomains = site
+}.cloudFormation.Resources.toMap()
+
+local function roles(resources: Map): Map = resources.filter((_, r) -> r.Type == "AWS::IAM::Role")
+
+facts {
+  ["every role gets the boundary"] {
+    !roles(bounded).isEmpty
+    roles(bounded).values.every((r) ->
+      r.Properties["PermissionsBoundary"]["Fn::Sub"] == "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/example-boundary")
+  }
+  ["without one, no role has a boundary"] {
+    roles(unbounded).values.every((r) -> r.Properties["PermissionsBoundary"] == null)
+  }
+  ["the boundary changes nothing else"] {
+    bounded.keys == unbounded.keys
+  }
+}

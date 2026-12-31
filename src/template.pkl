@@ -1,7 +1,9 @@
 module `cfn-pkl-extras`.template
 
 import "@cfn/template.pkl" as cloudformationTemplate
+import "@cfn/cloudformation.pkl"
 import "@cfn/aws/cloudfront/function.pkl" as cloudfrontFunction
+import "@cfn/aws/iam/role.pkl" as iamrole
 import "route53.pkl"
 import "patterns.pkl"
 
@@ -15,6 +17,11 @@ registeredDomains: Mapping<route53.ApexDomainName, patterns.DomainDetails>(this.
 
 /// Domains registered on external registrars
 externalDomains: Mapping<route53.ApexDomainName, patterns.ExternalDomainDetails>
+
+/// The name of a customer-managed IAM policy in the stack's account that every IAM role the stack makes gets as its
+/// permissions boundary. Set it when the stack is deployed with a role that may make IAM roles only with that boundary,
+/// so that a change to the template can't make a role with more than the boundary allows.
+roleBoundaryPolicy: String?
 
 // todo: some way to set a contact per domain
 fixed cloudFormation: cloudformationTemplate =
@@ -57,6 +64,7 @@ fixed cloudFormation: cloudformationTemplate =
   let (_cfFunctionIds =
     _allResources.keys.toList().filter((k) -> _allResources[k] is cloudfrontFunction.Function)
   )
+  let (_roleIds = _allResources.keys.toList().filter((k) -> _allResources[k] is iamrole.Role))
 
   new {
     Resources = (_allResources) {
@@ -66,6 +74,13 @@ fixed cloudFormation: cloudformationTemplate =
             DependsOn {
               _cfFunctionIds[_i - 1]
             }
+          }
+        }
+      }
+      when (roleBoundaryPolicy != null) {
+        for (_rid in _roleIds) {
+          [_rid] {
+            PermissionsBoundary = cloudformation.Sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/\(roleBoundaryPolicy)")
           }
         }
       }
