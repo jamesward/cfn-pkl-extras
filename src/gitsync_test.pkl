@@ -30,6 +30,9 @@ facts {
         && r.Policies.toList().single.PolicyDocument.Statement.toList().first.Resource
           == cloudformation.Sub("arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/example/*")
   }
+  ["the boundary can be read, and only it"] {
+    statements.filter((s) -> s.Sid == "ReadTheBoundary").single.Resource == boundary
+  }
   ["nothing takes a boundary off"] {
     !statements.any((s) -> (if (s.Action is String) List(s.Action) else s.Action.toList()).contains("iam:DeleteRolePermissionsBoundary"))
   }

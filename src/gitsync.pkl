@@ -213,6 +213,13 @@ function boundedRoles(roles: Mapping, boundary: Mapping, services: Listing<Strin
     }
   }
   new {
+    // CloudFormation's AWS::IAM::Role handler reads the boundary when it sets it (CloudTrail, 2026-12-31).
+    Sid = "ReadTheBoundary"
+    Effect = "Allow"
+    Action { "iam:GetPolicy"; "iam:GetPolicyVersion"; "iam:ListEntitiesForPolicy" }
+    Resource = boundary
+  }
+  new {
     Sid = "PassRoles"
     Effect = "Allow"
     Action = "iam:PassRole"
