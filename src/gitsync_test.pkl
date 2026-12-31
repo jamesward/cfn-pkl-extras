@@ -1,0 +1,36 @@
+amends "pkl:test"
+
+import "@cfn/cloudformation.pkl"
+import "gitsync.pkl"
+
+local roles = cloudformation.Sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:role/example-*")
+local boundary = cloudformation.Ref("Boundary")
+local statements = gitsync.boundedRoles(roles, boundary, new Listing { "lambda.amazonaws.com" }).toList()
+local changing = statements.filter((s) -> s.Sid == "RolesWithTheBoundary").single
+
+facts {
+  ["logical ids and connection parameters"] {
+    gitsync.idOf("cfn-extras-resource") == "CfnExtrasResource"
+    gitsync.connectionOf("jamesward") == "JameswardConnection"
+    gitsync.connectionOf("MindviewLLC") == "MindviewLLCConnection"
+  }
+  ["every resource is kept"] {
+    gitsync.link("jamesward", "example").DeletionPolicy == "Retain"
+    gitsync.sync("example", "deploy.yaml", "Role", "ANY_CHANGE").UpdateReplacePolicy == "Retain"
+    gitsync.consoleRole("example-sync").DeletionPolicy == "Retain"
+  }
+  ["a role is made and changed only with the boundary"] {
+    changing.Condition["StringEquals"]["iam:PermissionsBoundary"] == boundary
+    changing.Action.toList().contains("iam:CreateRole")
+    changing.Action.toList().contains("iam:PutRolePolicy")
+  }
+  ["Git sync's own role trusts only the connection, and works on only its stack"] {
+    let (r = gitsync.syncRole("example-sync", "example", cloudformation.Ref("Connection")))
+      r.AssumeRolePolicyDocument.Statement.toList().single.Condition["ArnLike"]["aws:SourceArn"] == cloudformation.Ref("Connection")
+        && r.Policies.toList().single.PolicyDocument.Statement.toList().first.Resource
+          == cloudformation.Sub("arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/example/*")
+  }
+  ["nothing takes a boundary off"] {
+    !statements.any((s) -> (if (s.Action is String) List(s.Action) else s.Action.toList()).contains("iam:DeleteRolePermissionsBoundary"))
+  }
+}

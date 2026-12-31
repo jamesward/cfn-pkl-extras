@@ -1,0 +1,22 @@
+amends "pkl:test"
+
+import "route53.pkl"
+
+local function managed(r) = r.resources.toMap().values.filter((x) -> x.Type == "AWS::IAM::Role")
+  .flatMap((x) -> x.Properties["ManagedPolicyArns"]?.toList() ?? List())
+local function allowed(r) = r.resources.toMap().values.filter((x) -> x.Type == "AWS::IAM::Role")
+  .flatMap((x) -> x.Properties["Policies"]?.toList() ?? List())
+  .flatMap((p) -> p.PolicyDocument.Statement.toList())
+  .flatMap((st) -> st.Action.toList())
+
+facts {
+  ["the domain functions have only the Lambda basics as managed policies"] {
+    managed(route53.domainCustomResource) == List("arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole")
+    managed(route53.hostedZoneCustomResource) == List("arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole")
+  }
+  ["a domain can't be deleted or given to another account"] {
+    let (a = allowed(route53.domainCustomResource))
+      a.contains("route53domains:RegisterDomain") && !a.contains("route53domains:*") && !a.contains("route53domains:DeleteDomain")
+        && !a.contains("route53domains:TransferDomainToAnotherAwsAccount")
+  }
+}

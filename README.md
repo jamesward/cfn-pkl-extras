@@ -169,6 +169,16 @@ staticSite {
 }
 ```
 
+### Bounding the Roles It Makes
+
+When the stack is deployed with a role that may make IAM roles only with a permissions boundary (see "Git Sync" below), name that boundary, a customer-managed policy in the stack's account, and every role the template makes gets it:
+
+```pkl
+amends "@cfn-pkl-extras/template.pkl"
+
+roleBoundaryPolicy = "domains-boundary"
+```
+
 ## Lower-Level Abstractions
 
 ### Custom Resources
@@ -269,3 +279,51 @@ Resources {
   }.resources
 }
 ```
+
+### Git Sync
+
+> What deploys a stack with CloudFormation Git sync, from a stack of its own
+
+[gitsync PklDoc](https://jamesward.github.io/cfn-pkl-extras/pkg.pkl-lang.org/github.com/jamesward/cfn-pkl-extras/cfn-pkl-extras/current/gitsync/index.html)
+
+A stack that Git sync deploys runs as a role, so whatever can push to the repository can do what that role allows. Keep the repository link, the sync configuration and the roles in a separate stack that's deployed by hand, and a push can't widen them. Every resource here is retained, so it can also be imported when Git sync was first set up in the console.
+
+```pkl
+amends "@cfn/template.pkl"
+
+import "@cfn/cloudformation.pkl"
+import "@cfn/aws/iam/role.pkl" as iamrole
+import "@cfn-pkl-extras/gitsync.pkl"
+
+Parameters {
+  ["JameswardConnection"] { Type = "String" }  // gitsync.connectionOf("jamesward")
+}
+
+Resources {
+  ["ExampleLink"] = gitsync.link("jamesward", "example")
+  ["ExampleSync"] = gitsync.sync("example", "infra/deploy.yaml", "ExampleSyncRole", "FILE_CHANGE")
+  ["ExampleSyncRole"] = gitsync.syncRole("example-sync", "example", cloudformation.Ref("JameswardConnection"))
+  // The stack's own role (its service role): what its template makes, and roles only with a boundary.
+  ["ExampleDeployRole"] = new iamrole.Role {
+    RoleName = "example-deploy"
+    AssumeRolePolicyDocument { /* cloudformation.amazonaws.com */ }
+    Policies {
+      new {
+        PolicyName = "deploy"
+        PolicyDocument {
+          Version = "2012-10-17"
+          Statement {
+            ...gitsync.boundedRoles(
+              cloudformation.Sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:role/example-*"),
+              cloudformation.Ref("ExampleBoundary"),
+              new Listing { "lambda.amazonaws.com" }
+            )
+          }
+        }
+      }
+    }
+  } |> gitsync.kept
+}
+```
+
+The stack's role is set when the stack is created (`--role-arn`); Git sync keeps using it.
