@@ -1,0 +1,16 @@
+amends "pkl:test"
+
+import "@cfn/aws/s3/bucket.pkl" as s3bucket
+import "storage.pkl"
+
+local b = (new s3bucket.Bucket {}) |> storage.privateBucket
+local props = b.Properties
+
+facts {
+  ["a private bucket is kept, closed to the public, owner-enforced and encrypted"] {
+    b.DeletionPolicy == "Retain" && b.UpdateReplacePolicy == "Retain"
+    props["PublicAccessBlockConfiguration"].RestrictPublicBuckets == true
+    props["OwnershipControls"].Rules[0].ObjectOwnership == "BucketOwnerEnforced"
+    props["BucketEncryption"].ServerSideEncryptionConfiguration[0].ServerSideEncryptionByDefault.SSEAlgorithm == "AES256"
+  }
+}
