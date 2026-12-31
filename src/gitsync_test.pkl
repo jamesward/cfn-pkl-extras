@@ -29,7 +29,8 @@ facts {
   }
   ["Git sync's own role trusts only the connection, and works on only its stack"] {
     let (r = gitsync.syncRole("example-sync", "example", cloudformation.Ref("Connection")))
-      r.AssumeRolePolicyDocument.Statement.toList().single.Condition["ArnLike"]["aws:SourceArn"] == cloudformation.Ref("Connection")
+      r.AssumeRolePolicyDocument.Statement.toList().single.Condition["ArnLike"]["aws:SourceArn"]
+          == gitsync.connectionPattern(cloudformation.Ref("Connection"))
         && r.Policies.toList().single.PolicyDocument.Statement.toList().first.Resource
           == cloudformation.Sub("arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/example/*")
   }
