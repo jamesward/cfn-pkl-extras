@@ -1,6 +1,6 @@
 /// What deploys a stack with CloudFormation Git sync, for a stack that holds it apart from the stacks it deploys (a "bootstrap" stack,
-/// deployed by hand): the repository link, the sync configuration, the role that AWS's console makes for Git sync with its policy, and
-/// the statements for a stack's own role that let it make IAM roles only with a permissions boundary. Kept apart, a push to a project
+/// deployed by hand): the repository link, the sync configuration, Git sync's role, the stack's own role, and the statements that
+/// let a stack's role make IAM roles and users only with a permissions boundary. Kept apart, a push to a project
 /// can do only what its role allows, and can't widen it.
 ///
 /// Each resource here is kept when the stack that holds it goes or replaces it, because it's what deploys a project, and because a
@@ -51,78 +51,10 @@ function sync(stack: String, file: String, role: String, trigger: "ANY_CHANGE"|"
     PublishDeploymentStatus = "ENABLED"
   } |> kept
 
-/// The role that the console makes for Git sync, `service-role/<name>`, to import one. It only makes and runs change sets: the stack's own role does
-/// the work.
-@Deprecated { message = "Use syncRole, which trusts only its connection. consoleRole only describes a role the console made, to import it."; replaceWith = "syncRole(name, stack, connection)" }
-function consoleRole(name: String): iamrole.Role = new iamrole.Role {
-  RoleName = name
-  Path = "/service-role/"
-  Description = "CloudFormation Git sync role"
-  AssumeRolePolicyDocument {
-    Version = "2012-10-17"
-    Statement {
-      new {
-        Sid = "CfnGitSyncTrustPolicy"
-        Effect = "Allow"
-        Principal { Service = "cloudformation.sync.codeconnections.amazonaws.com" }
-        Action = "sts:AssumeRole"
-      }
-    }
-  }
-} |> kept
-
-/// The policy that the console makes for that role, `service-role/<name>-policy`, on stack `stack` only.
-@Deprecated { message = "Use syncRole, whose policy is inline. consolePolicy only describes a policy the console made, to import it." }
-function consolePolicy(name: String, stack: String, role: String): iammanagedpolicy.ManagedPolicy = new iammanagedpolicy.ManagedPolicy {
-  ManagedPolicyName = "\(name)-policy"
-  Path = "/service-role/"
-  Description = "CloudFormation Git sync policy"
-  Roles { cloudformation.Ref(role) }
-  PolicyDocument {
-    Version = "2012-10-17"
-    Statement {
-      new {
-        Sid = "SyncToCloudFormation"
-        Effect = "Allow"
-        Action {
-          "cloudformation:CreateChangeSet"
-          "cloudformation:DeleteChangeSet"
-          "cloudformation:DescribeChangeSet"
-          "cloudformation:DescribeStackEvents"
-          "cloudformation:DescribeStacks"
-          "cloudformation:ExecuteChangeSet"
-          "cloudformation:GetTemplate"
-          "cloudformation:ListChangeSets"
-          "cloudformation:ListStacks"
-          "cloudformation:ValidateTemplate"
-        }
-        Resource {
-          cloudformation.Sub("arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/\(stack)")
-          stackArn(stack)
-        }
-      }
-      new {
-        Sid = "PolicyForManagedRules"
-        Effect = "Allow"
-        Action { "events:PutRule"; "events:PutTargets" }
-        Resource = "*"
-        Condition {
-          ["StringEquals"] { ["events:ManagedBy"] { "cloudformation.sync.codeconnections.amazonaws.com" } }
-        }
-      }
-      new {
-        Sid = "PolicyForDescribingRule"
-        Effect = "Allow"
-        Action = "events:DescribeRule"
-        Resource = "*"
-      }
-    }
-  }
-} |> kept
-
 /// A role for Git sync to make and run the change sets of stack `stack` as, from the connection `connection` (its ARN) only: what AWS's
-/// Git sync prerequisites give it, on that stack. The stack's own role does the work. For a stack that's set up here; one that the
-/// console made has `consoleRole` and `consolePolicy`.
+/// Git sync prerequisites give it, on that stack. The stack's own role does the work. `connection` may be an `ArnLike` pattern, such
+/// as `arn:aws:*connections:...`, because a connection's ARN carries either the `codeconnections` or the `codestar-connections`
+/// prefix.
 function syncRole(name: String, stack: String, connection: Mapping): iamrole.Role = new iamrole.Role {
   RoleName = name
   Description = "Git sync makes and runs the change sets of the \(stack) stack as this role"

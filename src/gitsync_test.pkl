@@ -20,7 +20,7 @@ facts {
   ["every resource is kept"] {
     gitsync.link("jamesward", "example").DeletionPolicy == "Retain"
     gitsync.sync("example", "deploy.yaml", "Role", "ANY_CHANGE").UpdateReplacePolicy == "Retain"
-    gitsync.consoleRole("example-sync").DeletionPolicy == "Retain"
+    gitsync.syncRole("example-sync", "example", cloudformation.Ref("Connection")).DeletionPolicy == "Retain"
   }
   ["a role is made and changed only with the boundary"] {
     changing.Condition["StringEquals"]["iam:PermissionsBoundary"] == boundary
