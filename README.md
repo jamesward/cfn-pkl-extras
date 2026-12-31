@@ -13,7 +13,7 @@ amends "pkl:Project"
 
 dependencies {
   ["cfn-pkl-extras"] {
-    uri = "package://pkg.pkl-lang.org/github.com/jamesward/cfn-pkl-extras/cfn-pkl-extras@0.2.9"
+    uri = "package://pkg.pkl-lang.org/github.com/jamesward/cfn-pkl-extras/cfn-pkl-extras@0.2.11"
   }
 }
 ```
@@ -148,6 +148,22 @@ redirects {
     new patterns.ReverseProxy {
       sub = "home"
       origin = "http://myhome.example.net:8080"
+    }
+  }
+}
+```
+
+### Static Site Path Proxies
+
+A `staticSite` can send some paths to another server while S3 serves the rest. Each `proxies` entry adds a CloudFront cache behavior for `pathPattern` (`*` matches any characters, including `/`) that forwards every request (any method, the original path, query string, headers and cookies) to `origin` without caching. Entries take precedence in order. The site's viewer-request function (path redirects, `redirectHosts` and the directory-index rewrite) does not run for proxied paths. `origin` follows the same rules as a reverse proxy, but the viewer's Host header is not forwarded by default, because origins such as Heroku route by their own host name; set `forwardHostHeader = true` to forward it.
+
+```pkl
+staticSite {
+  githubRepo = "org/site"
+  proxies {
+    new patterns.PathProxy {
+      pathPattern = "/app*"
+      origin = "https://app.example.com"
     }
   }
 }

@@ -783,6 +783,28 @@ class PrefixRedirect extends SiteRedirect {
   prefix: String
 }
 
+/// Requests whose path matches `pathPattern` are proxied by the site's
+/// distribution to `origin` instead of being served from S3: any method, the
+/// full original path, query string, headers and cookies are forwarded, and
+/// nothing is cached. The site's viewer-request function (path redirects,
+/// `redirectHosts`, directory-index rewrite) does not run for these requests.
+class PathProxy {
+  /// CloudFront path pattern, for example `/api/*` or `/record*`. `*` matches
+  /// any characters (including `/`) and `?` exactly one.
+  pathPattern: String(startsWith("/"))
+  /// Scheme, host and optional port of the origin, for example
+  /// `https://app.example.com`. CloudFront only accepts ports 80, 443 and
+  /// 1024-65535. An `https` origin must present a publicly trusted certificate.
+  origin: Uri(parseProxyOrigin(this) != null)
+  /// Forward the viewer's Host header (the site's host name) to the origin.
+  /// Off by default because origins such as Heroku route and validate TLS by
+  /// their own host name.
+  forwardHostHeader: Boolean = false
+
+  /// `origin` split into scheme, host and port.
+  fixed originParts: Pair<String, Pair<String, Int>> = parseProxyOrigin(origin)!!
+}
+
 /// A static website: a private S3 origin behind CloudFront (via Origin Access
 /// Control, not S3 website hosting), built and deployed by CodeBuild on push to
 /// `branch`. CodeBuild's GitHub source authenticates with the CodeConnections
@@ -826,6 +848,10 @@ class StaticSite {
   /// Path redirects served by the CloudFront viewer-request function (checked
   /// before the directory-index rewrite).
   redirects: Listing<SiteRedirect> = new Listing {}
+
+  /// Paths proxied to other origins, in precedence order (CloudFront uses the
+  /// first matching pattern). Everything else is served from S3.
+  proxies: Listing<PathProxy> = new Listing {}
 
   /// Subdomain labels of the canonical domain (e.g. "www") that are served by
   /// THIS distribution and 301-redirect to the canonical domain, handled in the
@@ -960,12 +986,46 @@ class StaticSite {
             }
           }
         }
+        when (!proxies.isEmpty) {
+          CacheBehaviors {
+            for (i, p in proxies) {
+              new {
+                PathPattern = p.pathPattern
+                TargetOriginId = "path-proxy-origin-\(i)"
+                ViewerProtocolPolicy = "redirect-to-https"
+                // Managed CachingDisabled
+                CachePolicyId = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+                // Managed AllViewer or AllViewerExceptHostHeader
+                OriginRequestPolicyId =
+                  if (p.forwardHostHeader) "216adef6-5c7f-47e4-b989-5492eafa07d3"
+                  else "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+                AllowedMethods { "HEAD"; "DELETE"; "POST"; "GET"; "OPTIONS"; "PUT"; "PATCH" }
+                CachedMethods { "HEAD"; "GET" }
+              }
+            }
+          }
+        }
         Origins {
           new {
             Id = "s3-origin"
             DomainName = cloudformation.GetAtt("\(resourceName)Bucket", "RegionalDomainName")
             OriginAccessControlId = cloudformation.Ref("\(resourceName)OriginAccessControl")
             S3OriginConfig { OriginAccessIdentity = "" }
+          }
+          for (i, p in proxies) {
+            new {
+              Id = "path-proxy-origin-\(i)"
+              DomainName = p.originParts.second.first
+              CustomOriginConfig {
+                OriginProtocolPolicy = "\(p.originParts.first)-only"
+                when (p.originParts.first == "http") {
+                  HTTPPort = p.originParts.second.second
+                }
+                when (p.originParts.first == "https") {
+                  HTTPSPort = p.originParts.second.second
+                }
+              }
+            }
           }
         }
         when (customDomain) {

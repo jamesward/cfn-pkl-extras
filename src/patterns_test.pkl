@@ -73,6 +73,31 @@ local staticSiteDomainResources = new patterns.Domains {
   }
 }.resources
 
+local pathProxySiteResources = new patterns.Domains {
+  contact = testContact
+  domains {
+    ["path-proxy.com"] {
+      staticSite {
+        githubRepo = "example/path-proxy"
+        proxies {
+          new patterns.PathProxy {
+            pathPattern = "/record*"
+            origin = "https://app.example.net"
+          }
+          new patterns.PathProxy {
+            pathPattern = "/api/*"
+            origin = "http://api.example.net:8080"
+            forwardHostHeader = true
+          }
+        }
+      }
+    }
+  }
+}.resources
+
+local pathProxyConfig = pathProxySiteResources["pathproxycomDistribution"].Properties["DistributionConfig"]
+local staticSiteConfig = staticSiteDomainResources["staticsitecomDistribution"].Properties["DistributionConfig"]
+
 local externalStaticSiteDomainResources = new patterns.ExternalDomains {
   domains {
     ["external-static-site.com"] {
@@ -261,6 +286,32 @@ facts {
     reverseProxyHttpsConfig.Origins[0].CustomOriginConfig.OriginProtocolPolicy == "https-only"
     reverseProxyHttpsConfig.Origins[0].CustomOriginConfig.HTTPSPort == 443
     reverseProxyHttpsConfig.DefaultCacheBehavior.OriginRequestPolicyId == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+  }
+
+  ["static site path proxies add uncached behaviors and custom origins"] {
+    staticSiteConfig.CacheBehaviors == null
+    staticSiteConfig.Origins.toList().length == 1
+    pathProxyConfig.Origins.toList().length == 3
+    pathProxyConfig.CacheBehaviors[0].PathPattern == "/record*"
+    pathProxyConfig.CacheBehaviors[0].TargetOriginId == "path-proxy-origin-0"
+    pathProxyConfig.CacheBehaviors[0].CachePolicyId == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+    pathProxyConfig.CacheBehaviors[0].OriginRequestPolicyId == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+    pathProxyConfig.CacheBehaviors[0].FunctionAssociations == null
+    pathProxyConfig.CacheBehaviors[0].AllowedMethods.toList().length == 7
+    pathProxyConfig.Origins[1].Id == "path-proxy-origin-0"
+    pathProxyConfig.Origins[1].DomainName == "app.example.net"
+    pathProxyConfig.Origins[1].CustomOriginConfig.OriginProtocolPolicy == "https-only"
+    pathProxyConfig.Origins[1].CustomOriginConfig.HTTPSPort == 443
+    pathProxyConfig.CacheBehaviors[1].PathPattern == "/api/*"
+    pathProxyConfig.CacheBehaviors[1].OriginRequestPolicyId == "216adef6-5c7f-47e4-b989-5492eafa07d3"
+    pathProxyConfig.Origins[2].DomainName == "api.example.net"
+    pathProxyConfig.Origins[2].CustomOriginConfig.OriginProtocolPolicy == "http-only"
+    pathProxyConfig.Origins[2].CustomOriginConfig.HTTPPort == 8080
+  }
+
+  ["path proxy rejects invalid patterns and origins"] {
+    module.catchOrNull(() -> new patterns.PathProxy { pathPattern = "record*"; origin = "https://a.example.net" }.pathPattern) != null
+    module.catchOrNull(() -> new patterns.PathProxy { pathPattern = "/r*"; origin = "https://a.example.net/x" }.origin) != null
   }
 
   ["reverse proxy rejects invalid origins"] {
