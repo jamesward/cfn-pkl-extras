@@ -52,9 +52,8 @@ function sync(stack: String, file: String, role: String, trigger: "ANY_CHANGE"|"
   } |> kept
 
 /// A role for Git sync to make and run the change sets of stack `stack` as, from the connection `connection` (its ARN) only: what AWS's
-/// Git sync prerequisites give it, on that stack. The stack's own role does the work. `connection` may be an `ArnLike` pattern, such
-/// as `arn:aws:*connections:...`, because a connection's ARN carries either the `codeconnections` or the `codestar-connections`
-/// prefix.
+/// Git sync prerequisites give it, on that stack. The stack's own role does the work. `connection` is the connection's ARN, with either
+/// service's prefix: the role trusts it with either (`connectionPattern`).
 function syncRole(name: String, stack: String, connection: Mapping): iamrole.Role = new iamrole.Role {
   RoleName = name
   Description = "Git sync makes and runs the change sets of the \(stack) stack as this role"
@@ -67,7 +66,7 @@ function syncRole(name: String, stack: String, connection: Mapping): iamrole.Rol
         Action = "sts:AssumeRole"
         Condition {
           ["StringEquals"] { ["aws:SourceAccount"] = cloudformation.Ref("AWS::AccountId") }
-          ["ArnLike"] { ["aws:SourceArn"] = connection }
+          ["ArnLike"] { ["aws:SourceArn"] = connectionPattern(connection) }
         }
       }
     }
@@ -319,3 +318,16 @@ function connectionStatement(sid: String, actions: List<String>, connections: Li
   }
   Resource = connections
 }
+
+/// The ARN `connection` of a CodeConnections connection with either service's prefix (`arn:<partition>:*connections:...`), for an
+/// `ArnLike` condition: a connection made as `codestar-connections` is the same one as `codeconnections`, and AWS gives either.
+function connectionPattern(connection: Mapping|String): Mapping =
+  let (parts = cloudformation.Split(":", connection))
+    cloudformation.Join(":", new Listing {
+      "arn"
+      cloudformation.Select(1, parts)
+      "*connections"
+      cloudformation.Select(3, parts)
+      cloudformation.Select(4, parts)
+      cloudformation.Select(5, parts)
+    })
